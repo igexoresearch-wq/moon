@@ -1,6 +1,21 @@
 <?php
 declare(strict_types=1);
-require_once __DIR__.'/common.php';
+// Any PHP warning/HTML emitted by bootstrap must not corrupt the JSON
+// consumed by the P36 cockpit gauge. Diagnostics remain in the PHP log.
+ob_start();
+try {
+ require_once __DIR__.'/common.php';
+} catch(Throwable $bootstrapError) {
+ error_log('Moon P36 telemetry bootstrap: '.$bootstrapError->getMessage());
+ ob_end_clean();
+ header('Content-Type: application/json; charset=utf-8');
+ header('Cache-Control: no-store');
+ http_response_code(503);
+ echo json_encode(['error'=>'P36 DATABASE CONNECTION UNAVAILABLE']);
+ exit;
+}
+$unexpected=ob_get_clean();
+if($unexpected!=='')error_log('Moon P36 telemetry bootstrap generated unexpected output');
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
 $craft=(int)($_GET['craft']??0);
