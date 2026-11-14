@@ -26,13 +26,27 @@ $trId='terminal-'.bin2hex(random_bytes(5));
   if(busy)return;busy=true;
   try{
    const r=await fetch('terminal_rendezvous_status.php?craft='+el.dataset.craft,{cache:'no-store'});
-   const d=await r.json();
-   if(!r.ok)throw Error(d.error||'TRACKER UNAVAILABLE');
-   out('range',d.range_m===null?'---.- m':Number(d.range_m).toFixed(1)+' m');
-   out('velocity',d.relative_speed_mps===null?'---.- M/S':Number(d.relative_speed_mps).toFixed(2)+' M/S');
-   out('samples',String(d.samples));
-   out('state',d.valid?'3D TARGET LOCK':String(d.status));
-  }catch(e){out('state',e.message||'TRACKER OFFLINE');}
+   // PHP errors, HTML gateway messages and extra output must never be
+   // mistaken for radar telemetry. Keep the diagnostic readable.
+   const raw=await r.text();
+   let d;
+   try{d=JSON.parse(raw);}
+   catch(_){
+    throw Error(r.ok?'INVALID TELEMETRY JSON':'TELEMETRY HTTP '+r.status);
+   }
+   if(!d||typeof d!=='object'||Array.isArray(d))throw Error('INVALID TELEMETRY FORMAT');
+   if(!r.ok)throw Error(typeof d.error==='string'?d.error:'TELEMETRY HTTP '+r.status);
+   const range=Number(d.range_m),velocity=Number(d.relative_speed_mps);
+   if(d.range_m!==null&&!Number.isFinite(range))throw Error('INVALID RANGE');
+   if(d.relative_speed_mps!==null&&!Number.isFinite(velocity))throw Error('INVALID VELOCITY');
+   out('range',d.range_m===null?'---.- m':range.toFixed(1)+' m');
+   out('velocity',d.relative_speed_mps===null?'---.- M/S':velocity.toFixed(2)+' M/S');
+   out('samples',Number.isFinite(Number(d.samples))?String(d.samples):'---');
+   out('state',d.valid?'3D TARGET LOCK':String(d.status||'ACQUIRING'));
+  }catch(e){
+   out('range','---.- m');out('velocity','---.- M/S');
+   out('state',e instanceof Error?e.message:'TRACKER OFFLINE');
+  }
   finally{busy=false;}
  }
  refresh();
