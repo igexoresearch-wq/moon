@@ -167,6 +167,15 @@ try {
     }catch(Throwable $terminalError){
      $conn->query('ROLLBACK TO SAVEPOINT moon_terminal_tracking');
      $conn->query('RELEASE SAVEPOINT moon_terminal_tracking');
+     // A tracker SQL error previously left the initial ACQUIRING text
+     // indefinitely. Keep flight physics isolated, but show the blocked
+     // instrument state so the crew knows it did not acquire a radar lock.
+     try{
+      $diagnostic=$conn->prepare("UPDATE terminal_rendezvous SET status='TRACKER ERROR / SEE PHP LOG' WHERE craft_id IN (3,6)");
+      $diagnostic->execute();
+     }catch(Throwable $statusError){
+      error_log('Moon P36 diagnostic update failed: '.$statusError->getMessage());
+     }
      if(!isset($terminalTrackingFailed)){
       error_log('Moon terminal radar tracker: '.$terminalError->getMessage());
       $terminalTrackingFailed=true;
