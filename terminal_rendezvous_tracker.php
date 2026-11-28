@@ -101,6 +101,17 @@ function moonTerminalFilter(?array $prior,array $measured,float $rangeRate,int $
 }
 function moonTerminalTrackingTick(mysqli $db,int $tick):void {
  if(!$db->query("SHOW TABLES LIKE 'terminal_rendezvous'")->fetch_row())return;
+ // Missing navigation/radar installation must be visible to the crew rather
+ // than leaving the initial ACQUIRING state forever. Never fabricate a lock.
+ foreach(['navigation_states'=>'NAV TABLE MISSING',
+          'computer_registers'=>'RADAR REGISTERS MISSING',
+          'imu'=>'IMU TABLE MISSING'] as $table=>$reason){
+  if(!$db->query("SHOW TABLES LIKE '".$table."'")->fetch_row()){
+   $q=$db->prepare('UPDATE terminal_rendezvous SET status=? WHERE craft_id IN (3,6)');
+   $q->bind_param('s',$reason);$q->execute();
+   return;
+  }
+ }
  $radar=$db->prepare("SELECT register_key,numeric_value,valid,updated_tick FROM computer_registers WHERE craft_id=? AND register_key IN
  ('RENDEZVOUS_RANGE_M','RENDEZVOUS_RANGE_RATE_MPS','RENDEZVOUS_AZIMUTH_DEG','RENDEZVOUS_ELEVATION_DEG')");
  $nav=$db->prepare('SELECT x,y,z,last_tick FROM navigation_states WHERE craft_id=?');
@@ -116,18 +127,29 @@ function moonTerminalTrackingTick(mysqli $db,int $tick):void {
   $priorQ->bind_param('i',$craft);$priorQ->execute();$previous=$priorQ->get_result()->fetch_assoc();
   if(!$previous)continue;
   $names=['RENDEZVOUS_RANGE_M','RENDEZVOUS_RANGE_RATE_MPS','RENDEZVOUS_AZIMUTH_DEG','RENDEZVOUS_ELEVATION_DEG'];
-  $valid=$own&&$att&&(int)$own['last_tick']===$tick&&(int)$att['last_tick']===$tick;
+  // Report the precise absent/stale input, so a working radar does not
+  // conceal a blocked navigation or IMU dependency.
+  $problem=null;
+  if(!$own)$problem='NAV STATE MISSING';
+  elseif($own['last_tick']===null||(int)$own['last_tick']!==$tick)$problem='NAV NOT CURRENT';
+  elseif(!$att)$problem='IMU STATE MISSING';
+  elseif($att['last_tick']===null||(int)$att['last_tick']!==$tick)$problem='IMU NOT CURRENT';
   foreach($names as $name){
    $reg=$regs[$name]??null;
-   if(!$reg||(int)$reg['valid']!==1||(int)$reg['updated_tick']!==$tick||!is_finite((float)$reg['numeric_value']))$valid=false;
+   if(!$reg){$problem=$problem??'RADAR REGISTER MISSING';continue;}
+   if((int)$reg['valid']!==1)$problem=$problem??'RADAR DATA INVALID';
+   elseif($reg['updated_tick']===null||(int)$reg['updated_tick']!==$tick)$problem=$problem??'RADAR DATA STALE';
+   elseif($reg['numeric_value']===null||!is_finite((float)$reg['numeric_value']))$problem=$problem??'RADAR VALUE INVALID';
   }
-  if(!$valid){
-   $status='RADAR / NAV / IMU UNAVAILABLE';
-   $hold->bind_param('si',$status,$craft);$hold->execute();continue;
+  if($problem!==null){
+   $hold->bind_param('si',$problem,$craft);$hold->execute();continue;
   }
   $range=(float)$regs['RENDEZVOUS_RANGE_M']['numeric_value'];
   $rate=(float)$regs['RENDEZVOUS_RANGE_RATE_MPS']['numeric_value'];
-  if($range<=0.||$range>740000.)continue;
+  if($range<=0.||$range>740000.){
+   $status='RADAR OUT OF RANGE';
+   $hold->bind_param('si',$status,$craft);$hold->execute();continue;
+  }
   $basis=moonTerminalBasis((float)$att['pitch_deg'],(float)$att['yaw_deg'],(float)$att['roll_deg']);
   $r=moonTerminalRadarVector($range,
    (float)$regs['RENDEZVOUS_AZIMUTH_DEG']['numeric_value'],
